@@ -1,5 +1,6 @@
 {
   callPackage,
+  coreutils,
   ffmpeg-headless,
   lib,
   makeBinaryWrapper,
@@ -23,7 +24,7 @@ in
     version = "0-unstable-2026-08-29";
     src = lib.cleanSource ./.;
     scriptPath = "auto-sub-sync.lua";
-    runtime-dependencies = [runtime];
+    runtime-dependencies = [runtime coreutils];
 
     passthru = {inherit ffsubsync runtime;};
 

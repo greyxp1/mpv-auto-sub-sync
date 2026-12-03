@@ -1,111 +1,126 @@
 local mp = require "mp"
 local utils = require "mp.utils"
-local command, source, output
-local generation = 0
-local prefix = ("%s/mpv-auto-sub-sync-%d-"):format(
-  os.getenv("XDG_RUNTIME_DIR") or "/tmp", utils.getpid())
-
-local function remove_source(path)
-  if path then os.remove(path) end
-  if source == path then source = nil end
-end
+local active
+local formats = {srt = "srt", ass = "ass", ssa = "ssa"}
+local codecs = {subrip = "srt", ass = "ass", ssa = "ass"}
 
 local function stop()
-  generation = generation + 1
-  if command then mp.abort_async_command(command); command = nil end
-  remove_source(source)
-  if output then os.remove(output); output = nil end
+  if not active then return end
+  if active.command then mp.abort_async_command(active.command) end
+  -- The standalone ffsubsync can leave its unpacked libraries behind on cancellation.
+  mp.command_native({name = "subprocess", playback_only = false, args = {"rm", "-rf", "--", active.dir}})
+  active = nil
 end
 
-local function selected_subtitle()
-  local secondary = mp.get_property_native("secondary-sid")
-  local fallback = {}
-  for _, track in ipairs(mp.get_property_native("track-list") or {}) do
-    if track.type == "sub" and track.id ~= secondary then
-      local path, ext, stream
-      if track.external then
-        path = track["external-filename"]
-        ext = path and path:match("%.([^./]+)$")
-        ext = ext and ext:lower()
-        if ext ~= "srt" and ext ~= "ass" and ext ~= "ssa" then ext = nil end
+local function selected_subtitle(tracks, secondary)
+  local best, ext
+  for _, t in ipairs(tracks) do
+    if t.type == "sub" and t.id ~= secondary and (not best or t.selected) then
+      local format
+      if t.external then
+        local suffix = (t["external-filename"] or ""):match("%.([^./]+)$")
+        format = suffix and formats[suffix:lower()]
+      elseif t["ff-index"] then
+        format = codecs[t.codec]
+      end
+      if format then
+        if t.selected then return t, format end
+        best, ext = t, format
+      end
+    end
+  end
+  return best, ext
+end
+
+local function selected_audio(tracks, media)
+  local previous, index
+  for _, t in ipairs(tracks) do
+    if t.type == "audio" then
+      -- Each external demuxer starts its own set of audio stream indices.
+      if not previous or t["external-filename"] ~= previous["external-filename"] or
+          (t["ff-index"] or math.huge) <= (previous["ff-index"] or -1) then
+        index = 0
       else
-        ext = ({subrip = "srt", ass = "ass", ssa = "ass"})[track.codec]
-        stream = track["ff-index"]
-        if not stream then ext = nil end
+        index = index + 1
       end
-      if ext then
-        if track.selected then return path, ext, stream end
-        if not fallback[2] then fallback = {path, ext, stream} end
+      if t.selected then
+        return t["external-filename"] or media, "0:a:" .. index
       end
+      previous = t
     end
   end
-  return fallback[1], fallback[2], fallback[3]
-end
-
-local function selected_audio()
-  local index = 0
-  for _, track in ipairs(mp.get_property_native("track-list") or {}) do
-    if track.type == "audio" then
-      if track.selected then return "0:a:" .. index end
-      index = index + 1
-    end
-  end
-end
-
-local function align(media, subtitle, ext, audio, token, temporary)
-  local result = prefix .. token .. "." .. ext
-
-  command = mp.command_native_async({
-    name = "subprocess", playback_only = true,
-    capture_stdout = true, capture_stderr = true,
-    args = {"ffsubsync", media, "-i", subtitle, "-o", result,
-      "--reference-stream", audio},
-  }, function(success, response)
-    remove_source(temporary)
-    if token ~= generation then os.remove(result); return end
-    command = nil
-    if not success or not response or response.status ~= 0 or mp.get_property("path") ~= media then
-      os.remove(result)
-      mp.msg.warn("Automatic subtitle synchronization failed")
-      return
-    end
-    if mp.commandv("sub-add", result, "select", "auto-synced") then
-      output = result
-      mp.set_property_number("sub-delay", 0)
-      mp.osd_message("Subtitles synchronized")
-    else
-      os.remove(result)
-    end
-  end)
 end
 
 local function sync()
+  stop()
   local media = mp.get_property("path")
-  local subtitle, ext, stream = selected_subtitle()
-  local audio = selected_audio()
-  if not media or media:match("^%a[%w+.-]*://") or not ext or not audio then return end
+  if not media or media:match("^%a[%w+.-]*://") then return end
+  local sid = mp.get_property("sid")
+  local aid = mp.get_property("aid")
+  local secondary = mp.get_property_native("secondary-sid")
+  local tracks = mp.get_property_native("track-list") or {}
+  local sub, ext = selected_subtitle(tracks, secondary)
+  if not sub then return end
+  local reference, audio = selected_audio(tracks, media)
+  if not audio or reference:match("^%a[%w+.-]*://") then return end
 
-  generation = generation + 1
-  local token = generation
-  if subtitle then align(media, subtitle, ext, audio, token); return end
+  local tmp = mp.command_native({name = "subprocess", capture_stdout = true, playback_only = false,
+    args = {"mktemp", "-d", "-t", "mpv-auto-sub-sync-XXXXXXXXXX"}})
+  if not tmp or tmp.status ~= 0 then
+    mp.msg.warn("Could not create subtitle synchronization directory")
+    return
+  end
+  local dir = tmp.stdout:gsub("\n$", "")
+  local output = dir .. "/synced." .. ext
+  local job = {dir = dir}
+  active = job
 
-  source = prefix .. token .. "-source." .. ext
-  local current_source = source
-  command = mp.command_native_async({
-    name = "subprocess", playback_only = true,
-    args = {"ffmpeg", "-v", "error", "-y", "-i", media,
-      "-map", "0:" .. stream, "-c:s", "copy", current_source},
-  }, function(success, response)
-    if token ~= generation then remove_source(current_source); return end
-    command = nil
-    if not success or not response or response.status ~= 0 then
-      remove_source(current_source)
-      mp.msg.warn("Could not extract subtitle for automatic synchronization")
-      return
-    end
-    align(media, current_source, ext, audio, token, current_source)
-  end)
+  local function run(args, quiet, warning, done)
+    job.command = mp.command_native_async({name = "subprocess", args = args,
+      capture_stdout = quiet, capture_stderr = quiet, capture_size = 0}, function(ok, result)
+      if active ~= job then return end
+      job.command = nil
+      if not ok or not result or result.status ~= 0 then
+        mp.msg.warn(warning)
+        stop()
+      elseif media ~= mp.get_property("path") or aid ~= mp.get_property("aid") or
+          sid ~= mp.get_property("sid") or secondary ~= mp.get_property_native("secondary-sid") then
+        stop()
+      else
+        done()
+      end
+    end)
+  end
+
+  local cwd = mp.get_property("working-directory")
+  reference = utils.join_path(cwd, reference)
+  local subtitle = sub["external-filename"]
+  if subtitle then subtitle = utils.join_path(cwd, subtitle) end
+  local function align()
+    run({"env", "TMPDIR=" .. dir, "ffsubsync", reference, "-i", subtitle, "-o", output, "--reference-stream", audio},
+      true, "Automatic subtitle synchronization failed", function()
+        if job.source then os.remove(job.source) end
+        if not sub.selected then
+          local current = selected_subtitle(mp.get_property_native("track-list") or {}, secondary)
+          if not current or current.id ~= sub.id then stop(); return end
+        end
+        if mp.commandv("sub-add", output, "select", "auto-synced") then
+          mp.set_property_number("sub-delay", 0)
+          mp.osd_message("Subtitles synchronized")
+        else
+          stop()
+        end
+      end)
+  end
+
+  if subtitle and subtitle:sub(-#ext) == ext then align(); return end
+  job.source = dir .. "/source." .. ext
+  local args = subtitle and {"ln", "-s", "--", subtitle, job.source}
+    or {"ffmpeg", "-v", "error", "-i", utils.join_path(cwd, media), "-map", "0:" .. sub["ff-index"], "-c:s", "copy", job.source}
+  subtitle = job.source
+  run(args, false, "Could not extract subtitle for automatic synchronization", align)
 end
 
 mp.register_event("end-file", stop)
+mp.register_event("shutdown", stop)
 mp.register_event("file-loaded", sync)

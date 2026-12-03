@@ -38,4 +38,4 @@ pkgs.mpv.override {
 
 ## Other Linux distributions
 
-Install `ffmpeg` and `ffsubsync`, then copy `auto-sub-sync.lua` into `~/.config/mpv/scripts/`.
+Install GNU Coreutils, `ffmpeg`, and `ffsubsync`, then copy `auto-sub-sync.lua` into `~/.config/mpv/scripts/`.
