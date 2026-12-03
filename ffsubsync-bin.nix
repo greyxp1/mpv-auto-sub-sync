@@ -5,23 +5,21 @@
   stdenv,
   zlib,
 }: let
-  sources = {
-    x86_64-linux = {
-      url = "https://github.com/smacke/ffsubsync/releases/download/0.5.1/linux-x86_64.tar.gz";
-      hash = "sha256-uopvuV4fnGPIIdwwY2hNT7tlXGY2qLwrCtxAgmmCFJA=";
-    };
-    aarch64-linux = {
-      url = "https://github.com/smacke/ffsubsync/releases/download/0.5.1/linux-arm64.tar.gz";
-      hash = "sha256-irBjei7a/Q9jHQC6NhAmBuneuwSpAtj7PpqEFtRiPiA=";
-    };
+  version = "0.5.1";
+  archive = arch: hash: fetchurl {
+    url = "https://github.com/smacke/ffsubsync/releases/download/${version}/linux-${arch}.tar.gz";
+    inherit hash;
   };
-  source = sources.${stdenv.hostPlatform.system};
+  sources = {
+    x86_64-linux = archive "x86_64" "sha256-uopvuV4fnGPIIdwwY2hNT7tlXGY2qLwrCtxAgmmCFJA=";
+    aarch64-linux = archive "arm64" "sha256-irBjei7a/Q9jHQC6NhAmBuneuwSpAtj7PpqEFtRiPiA=";
+  };
 in
   stdenv.mkDerivation {
     pname = "ffsubsync-bin";
-    version = "0.5.1";
+    inherit version;
 
-    src = fetchurl source;
+    src = sources.${stdenv.hostPlatform.system};
     dontUnpack = true;
     nativeBuildInputs = [autoPatchelfHook];
     buildInputs = [zlib];

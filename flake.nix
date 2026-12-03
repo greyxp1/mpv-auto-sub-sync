@@ -4,21 +4,12 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = {nixpkgs, ...}: let
-    systems = [
-      "x86_64-linux"
-      "aarch64-linux"
-    ];
-    forAllSystems = nixpkgs.lib.genAttrs systems;
+    package = pkgs: pkgs.callPackage ./package.nix {};
   in {
-    packages = forAllSystems (system: let
-      pkgs = nixpkgs.legacyPackages.${system};
-    in rec {
-      mpv-auto-sub-sync = pkgs.callPackage ./package.nix {};
+    packages = nixpkgs.lib.genAttrs ["x86_64-linux" "aarch64-linux"] (system: rec {
+      mpv-auto-sub-sync = package nixpkgs.legacyPackages.${system};
       default = mpv-auto-sub-sync;
     });
-
-    overlays.default = final: _: {
-      mpv-auto-sub-sync = final.callPackage ./package.nix {};
-    };
+    overlays.default = final: _: {mpv-auto-sub-sync = package final;};
   };
 }
