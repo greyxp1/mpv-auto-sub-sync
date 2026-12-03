@@ -14,17 +14,19 @@ concurrency:
 
 jobs:
   prepare:
-    env:
+    env: &nix-env
       NIX_CONFIG: "access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}"
     runs-on: ubuntu-24.04
     outputs:
       changed: ${{ steps.update.outputs.changed }}
     steps:
-      - uses: actions/checkout@v6
+      - &checkout
+        uses: actions/checkout@v6
         with:
           ref: ${{ github.sha }}
 
-      - uses: DeterminateSystems/nix-installer-action@v22
+      - &install-nix
+        uses: DeterminateSystems/nix-installer-action@v22
         with:
           determinate: false
 
@@ -48,8 +50,7 @@ jobs:
           retention-days: 1
 
   build:
-    env:
-      NIX_CONFIG: "access-tokens = github.com=${{ secrets.GITHUB_TOKEN }}"
+    env: *nix-env
     needs: prepare
     if: needs.prepare.outputs.changed == 'true'
     strategy:
@@ -57,17 +58,14 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
+      - *checkout
 
-      - uses: actions/download-artifact@v8
+      - &download-lock
+        uses: actions/download-artifact@v8
         with:
           name: nix-inputs
 
-      - uses: DeterminateSystems/nix-installer-action@v22
-        with:
-          determinate: false
+      - *install-nix
 
       - name: Check candidate
         run: |
@@ -82,13 +80,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ github.sha }}
+      - *checkout
 
-      - uses: actions/download-artifact@v8
-        with:
-          name: nix-inputs
+      - *download-lock
 
       - name: Commit inputs
         env:
