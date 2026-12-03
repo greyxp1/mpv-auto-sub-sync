@@ -2,30 +2,20 @@
   callPackage,
   ffmpeg-headless,
   lib,
+  makeBinaryWrapper,
   mpvScripts,
   symlinkJoin,
-  writeCBin,
 }: let
   ffsubsync = callPackage ./ffsubsync-bin.nix {};
-  launcher = name:
-    writeCBin name ''
-      #include <stdlib.h>
-      #include <unistd.h>
-
-      int main(int argc, char **argv) {
-        (void) argc;
-        unsetenv("LD_LIBRARY_PATH");
-        execv("${lib.getExe' ffmpeg-headless name}", argv);
-        return 127;
-      }
-    '';
   runtime = symlinkJoin {
     name = "mpv-auto-sub-sync-runtime";
-    paths = [
-      ffsubsync
-      (launcher "ffmpeg")
-      (launcher "ffprobe")
-    ];
+    paths = [ffsubsync];
+    nativeBuildInputs = [makeBinaryWrapper];
+    postBuild = ''
+      for tool in ffmpeg ffprobe; do
+        makeBinaryWrapper ${lib.getBin ffmpeg-headless}/bin/$tool "$out/bin/$tool" --unset LD_LIBRARY_PATH --inherit-argv0
+      done
+    '';
   };
 in
   mpvScripts.buildLua {
@@ -41,6 +31,6 @@ in
       description = "Automatically synchronize mpv subtitles with ffsubsync";
       homepage = "https://github.com/greyxp1/mpv-auto-sub-sync";
       license = lib.licenses.mit;
-      platforms = ["x86_64-linux" "aarch64-linux"];
+      platforms = ffsubsync.meta.platforms;
     };
   }
